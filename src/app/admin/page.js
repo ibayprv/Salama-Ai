@@ -67,26 +67,16 @@ export default function Admin() {
     // Verify existing session token with server
     const verifySession = async () => {
       if (typeof window === 'undefined') return;
-      const token = sessionStorage.getItem('salama_admin_token');
-      if (!token) return;
-      
+      // Cookie sesi terkirim otomatis dan tidak bisa dibaca JavaScript
       try {
         const res = await fetch('/api/admin/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'verify', token })
+          body: JSON.stringify({ action: 'verify' })
         });
         const data = await res.json();
-        if (data.success) {
-          setIsAuthenticated(true);
-        } else {
-          // Token expired or invalid — clean up
-          sessionStorage.removeItem('salama_admin_token');
-        }
-      } catch {
-        // Server unreachable — clear stale token
-        sessionStorage.removeItem('salama_admin_token');
-      }
+        if (data.success) setIsAuthenticated(true);
+      } catch { /* server tidak terjangkau, tetap di halaman login */ }
     };
     verifySession();
   }, []);
@@ -132,7 +122,7 @@ export default function Admin() {
     setLoading(true);
     try {
       const res = await db.deleteWords(selectedWordIds);
-      if (res && res.error) throw new Error(res.error);
+      if (res && res.error) throw new Error(res.error.message || res.error);
       setSelectedWordIds([]);
       await fetchAdminData();
       alert('Kosakata terpilih berhasil dihapus.');
@@ -152,7 +142,7 @@ export default function Admin() {
     setLoading(true);
     try {
       const res = await db.deleteCorrections(selectedCorrectionIds);
-      if (res && res.error) throw new Error(res.error);
+      if (res && res.error) throw new Error(res.error.message || res.error);
       setSelectedCorrectionIds([]);
       await fetchAdminData();
       alert('Laporan koreksi terpilih berhasil dihapus.');
@@ -164,30 +154,17 @@ export default function Admin() {
     }
   };
 
-  const handleResequenceIds = async () => {
-    const confirmReseq = window.confirm('Apakah Anda yakin ingin merapikan dan mengurutkan ulang semua ID kosakata secara berurutan tanpa celah? Tindakan ini akan menata ulang ID kata yang sempat terhapus sehingga menjadi rapi dan teratur.');
-    if (!confirmReseq) return;
-
-    setLoading(true);
-    try {
-      const res = await db.resequenceIds();
-      if (res && !res.success) {
-        throw new Error(res.error || 'Gagal merapikan ID.');
-      }
-      await fetchAdminData();
-      alert('Semua ID kosakata berhasil dirapikan dan diurutkan ulang dengan sukses!');
-    } catch (err) {
-      console.error(err);
-      alert(`Gagal merapikan ID: ${err.message || err}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const fetchAdminData = async () => {
     setLoading(true);
     // Fetch all words (including those in review)
     const wordsRes = await db.getAllWordsAdmin();
+    if (wordsRes.error) {
+      // Sesi habis atau server bermasalah: kembali ke halaman login
+      setLoginError(wordsRes.error.message || 'Gagal memuat data.');
+      setIsAuthenticated(false);
+      setLoading(false);
+      return;
+    }
     if (wordsRes.data) setWords(wordsRes.data);
 
     // Fetch corrections queue
@@ -217,9 +194,6 @@ export default function Admin() {
       const data = await res.json();
       if (data.success) {
         setIsAuthenticated(true);
-        if (typeof window !== 'undefined' && data.token) {
-          sessionStorage.setItem('salama_admin_token', data.token);
-        }
       } else {
         setLoginError(data.message || 'Kata sandi salah. Silakan coba lagi.');
       }
@@ -231,18 +205,13 @@ export default function Admin() {
   };
 
   const handleLogout = async () => {
-    if (typeof window !== 'undefined') {
-      const token = sessionStorage.getItem('salama_admin_token');
-      // Invalidate server session
-      try {
-        await fetch('/api/admin/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'logout', token })
-        });
-      } catch { /* ignore */ }
-      sessionStorage.removeItem('salama_admin_token');
-    }
+    try {
+      await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' })
+      });
+    } catch { /* cookie tetap habis sendiri setelah 2 jam */ }
     setIsAuthenticated(false);
   };
 
@@ -409,7 +378,7 @@ export default function Admin() {
       if (!res.error) {
         await fetchAdminData();
       } else {
-        alert('Gagal menghapus kosakata.');
+        alert(res.error.message || 'Gagal menghapus kosakata.');
       }
     }
   };
@@ -417,14 +386,16 @@ export default function Admin() {
   // Correction approval
   const handleApproveCorrection = async (id) => {
     if (confirm('Setujui laporan ini? Kata terkait di kamus akan langsung diperbarui secara otomatis.')) {
-      await db.updateCorrectionStatus(id, 'disetujui');
+      const res = await db.updateCorrectionStatus(id, 'disetujui');
+      if (res?.error) alert(res.error.message || 'Gagal memproses laporan.');
       await fetchAdminData();
     }
   };
 
   const handleRejectCorrection = async (id) => {
     if (confirm('Tolak laporan ini? Status kata terkait akan dikembalikan menjadi Aktif tanpa perubahan.')) {
-      await db.updateCorrectionStatus(id, 'ditolak');
+      const res = await db.updateCorrectionStatus(id, 'ditolak');
+      if (res?.error) alert(res.error.message || 'Gagal memproses laporan.');
       await fetchAdminData();
     }
   };
@@ -509,7 +480,7 @@ export default function Admin() {
           continue; // Skip this duplicate
         }
 
-        await db.insertWord({
+        const simpan = await db.insertWord({
           kata,
           bahasa: normalizedBahasa,
           dialek: dialek || 'ternate',
@@ -518,6 +489,9 @@ export default function Admin() {
           contoh: contoh || '',
           status: 'aktif'
         });
+        if (simpan.error) {
+          throw new Error(`Baris ${i + 1} (${kata}): ${simpan.error.message || simpan.error}`);
+        }
         importCount++;
       }
 
@@ -537,7 +511,8 @@ export default function Admin() {
       setCsvContent('');
     } catch (err) {
       console.error(err);
-      setImportStatus('❌ Gagal mengimpor CSV. Pastikan format kolom sesuai.');
+      setImportStatus(`❌ Impor berhenti. ${err.message} Baris sebelumnya sudah tersimpan.`);
+      await fetchAdminData();
     }
   };
 
@@ -815,15 +790,6 @@ export default function Admin() {
                 >
                   <Download className="h-4 w-4 text-ocean-500" />
                   <span>Ekspor CSV</span>
-                </button>
-                <button
-                  onClick={handleResequenceIds}
-                  disabled={loading}
-                  className="px-4 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white text-xs font-bold rounded-xl transition-all flex items-center space-x-1.5 disabled:opacity-50"
-                  title="Rapikan & Urutkan ulang semua ID kosakata tanpa ada celah terlewat"
-                >
-                  <RefreshCw className={`h-4 w-4 text-emerald-500 ${loading ? 'animate-spin' : ''}`} />
-                  <span>Rapikan ID</span>
                 </button>
                 <button
                   onClick={handleOpenCreate}
