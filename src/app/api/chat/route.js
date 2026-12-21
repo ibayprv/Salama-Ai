@@ -1,10 +1,11 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { askGemini, explainGeminiError } from '@/lib/gemini.mjs';
 import { seedWords } from '@/lib/seedData';
 import { db } from '@/lib/supabase';
 import { melebihiBatas } from '@/lib/server/batas';
 
-// Read GEMINI_API_KEY from environment variable (set in Vercel dashboard)
-const apiKey = process.env.GEMINI_API_KEY || '';
+// Batas ini menjaga kuota Gemini agar tidak habis oleh satu percakapan panjang.
+const MAX_HISTORY = 10;
+const MAX_CHARS = 2000;
 
 // ==================== SMART OFFLINE FALLBACK ====================
 // This function searches the local dictionary database when the AI API is unavailable.
@@ -93,16 +94,6 @@ export async function POST(req) {
       allWords = seedWords;
     }
 
-    // If API key is not configured or invalid format, go directly to offline fallback
-    if (!apiKey || (!apiKey.startsWith('AIza') && !apiKey.startsWith('AQ'))) {
-      console.warn('[Salama AI] No valid GEMINI_API_KEY found. Using offline fallback.');
-      const fallbackText = generateOfflineResponse(latestMessage, selectedLanguage, allWords);
-      return new Response(JSON.stringify({ text: fallbackText }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
     // ---- AI Path: Use Gemini API ----
 
     // Get vocabulary context for injection (both Sula and Ternate for cross-language search support)
@@ -129,16 +120,9 @@ ATURAN PENTING:
 6. JANGAN menggunakan format heading markdown (###). Gunakan teks biasa saja. Gunakan **bold** untuk penekanan kata penting.
 `;
 
-    // Initialize Gemini Client
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
-      systemInstruction: systemInstruction,
-    });
-
     // Format chat history for Gemini API
     const contents = [];
-    const history = messages.slice(0, -1);
+    const history = messages.slice(0, -1).slice(-MAX_HISTORY);
 
     // Filter history to ensure it starts with a 'user' message
     const cleanHistory = [];
@@ -151,7 +135,7 @@ ATURAN PENTING:
     for (const msg of cleanHistory) {
       contents.push({
         role: msg.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: msg.content }]
+        parts: [{ text: String(msg.content).slice(0, MAX_CHARS) }]
       });
     }
 
@@ -161,16 +145,9 @@ ATURAN PENTING:
     });
 
     // Generate content from Gemini
-    const result = await model.generateContent({
-      contents: contents,
-      generationConfig: {
-        maxOutputTokens: 800,
-        temperature: 0.7,
-      }
-    });
+    let responseText = await askGemini({ contents, systemInstruction });
 
     // Clean up any markdown headings and hashtags from the AI response
-    let responseText = result.response.text();
     responseText = responseText.replace(/^#{1,6}\s+/gm, '');
     responseText = responseText.replace(/#/g, '');
 
@@ -180,7 +157,7 @@ ATURAN PENTING:
     });
 
   } catch (error) {
-    console.error('[Salama AI] Gemini API Error:', error.message);
+    console.error(`[Salama AI] Gemini gagal: ${explainGeminiError(error)} Pesan asli: ${error.message}`);
 
     // Use the offline fallback with the already-parsed message
     const fallbackText = latestMessage
