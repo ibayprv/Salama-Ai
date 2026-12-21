@@ -16,25 +16,7 @@ if (supabaseUrl && supabaseAnonKey) {
   }
 }
 
-// Helper functions to handle dialect mappings for database check constraint (kata_dialek_check)
-// Database check constraint only allows: 'melayu_ternate', 'sula_standar', 'tidore'
-const denormalizeDialek = (dialek) => {
-  if (!dialek) return dialek;
-  const slug = dialek.toLowerCase().trim();
-  if (slug === 'ternate') return 'melayu_ternate';
-  if (slug === 'sula') return 'sula_standar';
-  return dialek;
-};
-
-const denormalizeWord = (word) => {
-  if (!word) return word;
-  const newWord = { ...word };
-  if (newWord.dialek) {
-    newWord.dialek = denormalizeDialek(newWord.dialek);
-  }
-  return newWord;
-};
-
+// Database menyimpan dua nama dialek lama. Tampilan memakai nama baru.
 const normalizeWord = (word) => {
   if (!word) return word;
   const newWord = { ...word };
@@ -388,397 +370,96 @@ export const localDb = {
   }
 };
 
+// Semua operasi tulis lewat API route di server. Browser hanya membaca.
+const kirim = async (url, method, isi) => {
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: isi === undefined ? undefined : JSON.stringify(isi)
+    });
+    const json = await res.json();
+    if (!res.ok) return { data: null, error: json.error || { message: 'Permintaan gagal.' } };
+    return { data: json.data, error: null };
+  } catch (err) {
+    console.error('[Salama AI] Koneksi gagal:', err);
+    return { data: null, error: { message: 'Koneksi ke server gagal.' } };
+  }
+};
+
 // ==================== DB LAYER SWITCHER ====================
 export const db = {
   isFallback: !isSupabaseConfigured,
   
-  async syncMissingWords() {
-    if (!isSupabaseConfigured) return;
-    try {
-      const { data: dbWords, error } = await supabase
-        .from('kata')
-        .select('id, kata, bahasa');
-      
-      if (error) {
-        console.error("[Salama AI] Gagal fetch data kata untuk sync:", error);
-        return;
-      }
-      
-      const existingKeys = new Set(dbWords.map(w => `${w.kata.toLowerCase()}_${w.bahasa.toLowerCase()}`));
-      const missing = seedWords.filter(w => !existingKeys.has(`${w.kata.toLowerCase()}_${w.bahasa.toLowerCase()}`));
-      
-      if (missing.length > 0) {
-        const existingIds = dbWords.map(w => w.id);
-        const maxId = existingIds.length > 0 ? Math.max(...existingIds) : 0;
-        
-        let currentId = maxId + 1;
-        const preparedWords = missing.map(w => {
-          const newWord = {
-            ...w,
-            id: currentId
-          };
-          currentId++;
-          return denormalizeWord(newWord);
-        });
-
-        console.log(`[Salama AI] Menyinkronkan ${missing.length} kata baru ke Supabase dengan ID berkisar dari ${maxId + 1} hingga ${currentId - 1}...`);
-        
-        const { error: insertErr } = await supabase
-          .from('kata')
-          .insert(preparedWords);
-        
-        if (insertErr) {
-          console.error("[Salama AI] Gagal menyisipkan kata baru:", insertErr);
-        } else {
-          console.log(`[Salama AI] Berhasil menyinkronkan ${missing.length} kata.`);
-        }
-      }
-    } catch (e) {
-      console.error("[Salama AI] Error sync:", e);
-    }
-  },
-
-  // Auto-migrate old dialect names in Supabase
-  async migrateDialekNames() {
-    if (!isSupabaseConfigured) return;
-    try {
-      await supabase.from('kata').update({ dialek: 'ternate' }).eq('dialek', 'melayu_ternate');
-      await supabase.from('kata').update({ dialek: 'sula' }).eq('dialek', 'sula_standar');
-      console.log('[Salama AI] Migrasi nama dialek selesai (melayu_ternate → ternate, sula_standar → sula).');
-    } catch (e) {
-      console.error('[Salama AI] Gagal migrasi dialek:', e);
-    }
-  },
-
-  // Resequence IDs after deletion in Supabase
-  async resequenceSupabaseIds() {
-    if (!isSupabaseConfigured) return { success: false, error: 'Supabase belum terkonfigurasi.' };
-    try {
-      const { data: words, error: wErr } = await supabase
-        .from('kata')
-        .select('id')
-        .order('id', { ascending: true });
-      if (wErr) throw wErr;
-      if (!words || words.length === 0) return { success: true };
-
-      for (let i = 0; i < words.length; i++) {
-        const oldId = words[i].id;
-        const newId = i + 1;
-        if (oldId !== newId) {
-          // Update references first
-          await supabase.from('laporan_koreksi').update({ kata_id: newId }).eq('kata_id', oldId);
-          await supabase.from('komentar_kata').update({ kata_id: newId }).eq('kata_id', oldId);
-          // Then update the word ID
-          await supabase.from('kata').update({ id: newId }).eq('id', oldId);
-        }
-      }
-      
-      // Attempt to fix sequence value if RPC exists
-      try {
-        await supabase.rpc('setval_kata_id', { next_val: words.length + 1 }).catch(() => {});
-      } catch (_) {}
-
-      console.log('[Salama AI] ID kosakata berhasil diurutkan ulang.');
-      return { success: true };
-    } catch (e) {
-      console.error('[Salama AI] Gagal mengurutkan ulang ID:', e);
-      return { success: false, error: e.message || 'Gagal merapikan ID kosakata.' };
-    }
-  },
-
-  async resequenceIds() {
-    if (isSupabaseConfigured) {
-      return this.resequenceSupabaseIds();
-    }
-    return localDb.resequenceIds();
-  },
-
   async getWords() {
     if (isSupabaseConfigured) {
-      // One-time dialect name migration
-      const migrated = typeof window !== 'undefined' ? sessionStorage.getItem('salama_dialek_migrated') : null;
-      if (!migrated) {
-        setTimeout(() => { this.migrateDialekNames().catch(console.error); }, 50);
-        if (typeof window !== 'undefined') sessionStorage.setItem('salama_dialek_migrated', 'true');
-      }
-
       const { data, error } = await supabase
         .from('kata')
         .select('*')
         .or('status.eq.aktif,status.eq.dalam_review')
         .order('kata', { ascending: true });
-      
-      if (!error) {
-        if (data && data.length > 0) {
-          if (data.length < seedWords.length) {
-            setTimeout(() => {
-              this.syncMissingWords().catch(console.error);
-            }, 100);
-          }
-          // Normalize legacy dialect slugs client-side
-          data.forEach(w => {
-            if (w.dialek === 'melayu_ternate') w.dialek = 'ternate';
-            if (w.dialek === 'sula_standar') w.dialek = 'sula';
-          });
-          return { data, error };
-        } else {
-          // Auto-seed words if the table is empty
-          console.log("[Salama AI] Supabase kata table is empty. Auto-seeding vocabulary words...");
-          const { data: seededData, error: seedErr } = await supabase
-            .from('kata')
-            .insert(seedWords)
-            .select();
-          if (!seedErr && seededData) {
-            return { data: seededData, error: null };
-          }
-          console.error("[Salama AI] Auto-seeding failed:", seedErr);
-          return { data: [], error: seedErr };
-        }
-      }
-      console.error("Supabase getWords error:", error);
-      return { data: null, error };
+      if (error) console.error("Supabase getWords error:", error);
+      return { data: data ? data.map(normalizeWord) : null, error };
     }
     return localDb.getWords();
   },
 
   async getAllWordsAdmin() {
     if (isSupabaseConfigured) {
-      // Ensure dialect names are migrated in Supabase
-      const migrated = typeof window !== 'undefined' ? sessionStorage.getItem('salama_dialek_migrated') : null;
-      if (!migrated) {
-        setTimeout(() => { this.migrateDialekNames().catch(console.error); }, 50);
-        if (typeof window !== 'undefined') sessionStorage.setItem('salama_dialek_migrated', 'true');
-      }
-
-      const { data, error } = await supabase
-        .from('kata')
-        .select('*')
-        .order('id', { ascending: false });
-      if (!error && data) {
-        if (data.length < seedWords.length) {
-          setTimeout(() => {
-            this.syncMissingWords().catch(console.error);
-          }, 100);
-        }
-        // Normalize legacy dialect slugs client-side as fallback
-        data.forEach(w => {
-          if (w.dialek === 'melayu_ternate') w.dialek = 'ternate';
-          if (w.dialek === 'sula_standar') w.dialek = 'sula';
-        });
-      }
-      if (error) console.error("Supabase getAllWordsAdmin error:", error);
-      return { data, error };
+      const { data, error } = await kirim('/api/admin/kata', 'GET');
+      return { data: data ? data.map(normalizeWord) : null, error };
     }
-    // Also normalize local data
     const result = await localDb.getAllWordsAdmin();
-    if (result.data) {
-      result.data.forEach(w => {
-        if (w.dialek === 'melayu_ternate') w.dialek = 'ternate';
-        if (w.dialek === 'sula_standar') w.dialek = 'sula';
-      });
-    }
-    return result;
+    return { ...result, data: result.data ? result.data.map(normalizeWord) : result.data };
   },
 
   async insertWord(word) {
     if (isSupabaseConfigured) {
-      try {
-        // Strategy 1: Let Supabase/Postgres auto-generate the ID (most reliable)
-        const denormalizedWord = denormalizeWord(word);
-        const wordWithoutId = { ...denormalizedWord };
-        delete wordWithoutId.id; // Remove any client-provided ID
-        
-        const { data, error } = await supabase
-          .from('kata')
-          .insert([wordWithoutId])
-          .select();
-        
-        if (!error && data && data.length > 0) {
-          return { data: data.map(normalizeWord), error: null };
-        }
-
-        // Strategy 2: If auto-ID fails (e.g. sequence out of sync), manually calculate next ID
-        if (error) {
-          console.warn("[Salama AI] Auto-ID insert failed, trying manual ID calculation:", error.message);
-          
-          const { data: maxWord } = await supabase
-            .from('kata')
-            .select('id')
-            .order('id', { ascending: false })
-            .limit(1);
-          
-          let nextId = 1;
-          if (maxWord && maxWord.length > 0) {
-            nextId = maxWord[0].id + 1;
-          }
-
-          const wordWithId = { ...wordWithoutId, id: nextId };
-          const { data: data2, error: error2 } = await supabase
-            .from('kata')
-            .insert([wordWithId])
-            .select();
-          
-          if (!error2 && data2 && data2.length > 0) {
-            // Fix the Postgres sequence so future auto-IDs work correctly
-            try {
-              await supabase.rpc('setval_kata_id', { next_val: nextId + 1 }).catch(() => {});
-            } catch (_) { /* RPC may not exist — safe to ignore */ }
-            return { data: data2.map(normalizeWord), error: null };
-          }
-
-          // Strategy 3: If still failing (race condition), try with an even higher ID
-          if (error2 && error2.code === '23505') {
-            console.warn("[Salama AI] Duplicate key on retry, trying higher ID...");
-            const higherWordWithId = { ...wordWithoutId, id: nextId + 1 };
-            const { data: data3, error: error3 } = await supabase
-              .from('kata')
-              .insert([higherWordWithId])
-              .select();
-            
-            if (!error3 && data3 && data3.length > 0) {
-              return { data: data3.map(normalizeWord), error: null };
-            }
-            
-            // All strategies failed
-            const errMsg = error3?.message || error2?.message || 'Gagal menyimpan data setelah beberapa percobaan.';
-            console.error("[Salama AI] All insert strategies failed:", errMsg);
-            return { data: null, error: { message: errMsg } };
-          }
-
-          // Non-duplicate error on retry
-          const errMsg = error2?.message || 'Gagal menyimpan data.';
-          console.error("[Salama AI] Manual ID insert failed:", errMsg);
-          return { data: null, error: { message: errMsg } };
-        }
-
-        return { data: data ? data.map(normalizeWord) : data, error };
-      } catch (err) {
-        console.error("[Salama AI] insertWord exception:", err);
-        return { data: null, error: { message: err.message || 'Koneksi ke database gagal.' } };
-      }
+      const { data, error } = await kirim('/api/admin/kata', 'POST', word);
+      return { data: data ? data.map(normalizeWord) : null, error };
     }
     return localDb.insertWord(word);
   },
 
   async updateWord(id, updates) {
     if (isSupabaseConfigured) {
-      try {
-        const denormalizedUpdates = denormalizeWord(updates);
-        const { data, error } = await supabase
-          .from('kata')
-          .update(denormalizedUpdates)
-          .eq('id', id)
-          .select();
-        
-        if (error) {
-          console.error("[Salama AI] updateWord error:", error);
-          return { data: null, error: { message: error.message || 'Gagal memperbarui data.' } };
-        }
-        
-        // Check if the update actually matched a row
-        if (!data || data.length === 0) {
-          return { data: null, error: { message: `Kata dengan ID ${id} tidak ditemukan di database.` } };
-        }
-        
-        return { data: data.map(normalizeWord), error: null };
-      } catch (err) {
-        console.error("[Salama AI] updateWord exception:", err);
-        return { data: null, error: { message: err.message || 'Koneksi ke database gagal.' } };
-      }
+      const { data, error } = await kirim(`/api/admin/kata/${id}`, 'PATCH', updates);
+      return { data: data ? data.map(normalizeWord) : null, error };
     }
     return localDb.updateWord(id, updates);
   },
 
   async deleteWord(id) {
     if (isSupabaseConfigured) {
-      const { error } = await supabase
-        .from('kata')
-        .delete()
-        .eq('id', id);
-      if (error) console.error("Supabase deleteWord error:", error);
-      // Resequence IDs after deletion
-      if (!error) await this.resequenceSupabaseIds();
-      return { error };
+      return kirim('/api/admin/kata', 'DELETE', { ids: [id] });
     }
     return localDb.deleteWord(id);
   },
 
   async deleteWords(ids) {
     if (isSupabaseConfigured) {
-      const { error } = await supabase
-        .from('kata')
-        .delete()
-        .in('id', ids);
-      if (error) console.error("Supabase deleteWords error:", error);
-      // Resequence IDs after bulk deletion
-      if (!error) await this.resequenceSupabaseIds();
-      return { error };
+      return kirim('/api/admin/kata', 'DELETE', { ids });
     }
     return localDb.deleteWords(ids);
   },
 
   async deleteCorrections(ids) {
     if (isSupabaseConfigured) {
-      const { error } = await supabase
-        .from('laporan_koreksi')
-        .delete()
-        .in('id', ids);
-      if (error) console.error("Supabase deleteCorrections error:", error);
-      return { error };
+      return kirim('/api/admin/koreksi', 'DELETE', { ids });
     }
     return localDb.deleteCorrections(ids);
   },
 
   async likeWord(id) {
     if (isSupabaseConfigured) {
-      try {
-        const { data: current, error: fetchErr } = await supabase
-          .from('kata')
-          .select('likes')
-          .eq('id', id)
-          .single();
-        
-        if (!fetchErr && current) {
-          const { data, error } = await supabase
-            .from('kata')
-            .update({ likes: (current.likes || 0) + 1 })
-            .eq('id', id)
-            .select()
-            .single();
-          return { data, error };
-        }
-        return { data: null, error: fetchErr };
-      } catch (err) {
-        console.error("Supabase likeWord error:", err);
-        return { data: null, error: err };
-      }
+      return kirim(`/api/kata/${id}/like`, 'POST', { aksi: 'like' });
     }
     return localDb.likeWord(id);
   },
 
   async unlikeWord(id) {
     if (isSupabaseConfigured) {
-      try {
-        const { data: current, error: fetchErr } = await supabase
-          .from('kata')
-          .select('likes')
-          .eq('id', id)
-          .single();
-        
-        if (!fetchErr && current) {
-          const { data, error } = await supabase
-            .from('kata')
-            .update({ likes: Math.max(0, (current.likes || 0) - 1) })
-            .eq('id', id)
-            .select()
-            .single();
-          return { data, error };
-        }
-        return { data: null, error: fetchErr };
-      } catch (err) {
-        console.error("Supabase unlikeWord error:", err);
-        return { data: null, error: err };
-      }
+      return kirim(`/api/kata/${id}/like`, 'POST', { aksi: 'unlike' });
     }
     return localDb.unlikeWord(id);
   },
@@ -811,12 +492,7 @@ export const db = {
 
   async insertWordComment(comment) {
     if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('komentar_kata')
-        .insert([comment])
-        .select();
-      if (error) console.error("Supabase insertWordComment error:", error);
-      return { data, error };
+      return kirim('/api/komentar', 'POST', comment);
     }
     return localDb.insertWordComment(comment);
   },
@@ -824,78 +500,21 @@ export const db = {
   // Laporan Koreksi (Koreksi Komunitas)
   async getCorrections() {
     if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('laporan_koreksi')
-        .select('*, kata:kata_id(*)')
-        .order('id', { ascending: false });
-      if (error) console.error("Supabase getCorrections error:", error);
-      return { data, error };
+      return kirim('/api/admin/koreksi', 'GET');
     }
     return localDb.getCorrections();
   },
 
   async insertCorrection(correction) {
     if (isSupabaseConfigured) {
-      try {
-        const { data, error } = await supabase
-          .from('laporan_koreksi')
-          .insert([correction])
-          .select();
-        if (!error) {
-          await supabase.from('kata').update({ status: 'dalam_review' }).eq('id', correction.kata_id);
-        } else {
-          console.error("[Salama AI] insertCorrection error:", error);
-          return { data: null, error: { message: error.message || 'Gagal mengirim laporan koreksi.' } };
-        }
-        return { data, error: null };
-      } catch (err) {
-        console.error("[Salama AI] insertCorrection exception:", err);
-        return { data: null, error: { message: err.message || 'Koneksi ke database gagal.' } };
-      }
+      return kirim('/api/koreksi', 'POST', correction);
     }
     return localDb.insertCorrection(correction);
   },
 
   async updateCorrectionStatus(id, status) {
     if (isSupabaseConfigured) {
-      const { data: corrData, error: fetchErr } = await supabase
-        .from('laporan_koreksi')
-        .select('*')
-        .eq('id', id)
-        .single();
-      if (!fetchErr && corrData) {
-        const { error } = await supabase
-          .from('laporan_koreksi')
-          .update({ status })
-          .eq('id', id);
-        
-        if (!error) {
-          if (status === 'disetujui') {
-            const parsed = parseCorrectionUsulan(corrData.usulan_perbaikan);
-            if (parsed.arti !== null) {
-              // Structured JSON update
-              const updates = { status: 'aktif' };
-              if (parsed.kata) updates.kata = parsed.kata;
-              if (parsed.arti) updates.arti = parsed.arti;
-              if (parsed.contoh) updates.contoh = parsed.contoh;
-              
-              await supabase.from('kata').update(updates).eq('id', corrData.kata_id);
-            } else {
-              // Legacy plain string fallback
-              await supabase.from('kata').update({
-                kata: corrData.usulan_perbaikan,
-                status: 'aktif'
-              }).eq('id', corrData.kata_id);
-            }
-          } else if (status === 'ditolak') {
-            await supabase.from('kata').update({ status: 'aktif' }).eq('id', corrData.kata_id);
-          }
-          return { error: null };
-        }
-        return { error };
-      }
-      console.error("Supabase updateCorrectionStatus error:", fetchErr);
-      return { error: fetchErr };
+      return kirim(`/api/admin/koreksi/${id}`, 'PATCH', { status });
     }
     return localDb.updateCorrectionStatus(id, status);
   },
@@ -915,12 +534,7 @@ export const db = {
 
   async insertRating(rating) {
     if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('rating')
-        .insert([rating])
-        .select();
-      if (error) console.error("Supabase insertRating error:", error);
-      return { data, error };
+      return kirim('/api/rating', 'POST', rating);
     }
     return localDb.insertRating(rating);
   },
@@ -939,12 +553,7 @@ export const db = {
 
   async insertQuizScore(score) {
     if (isSupabaseConfigured) {
-      const { data, error } = await supabase
-        .from('skor_kuis')
-        .insert([score])
-        .select();
-      if (error) console.error("Supabase insertQuizScore error:", error);
-      return { data, error };
+      return kirim('/api/skor-kuis', 'POST', score);
     }
     return localDb.insertQuizScore(score);
   },
@@ -953,54 +562,26 @@ export const db = {
   async recordVisit() {
     if (isSupabaseConfigured) {
       try {
-        const todayStr = new Date().toISOString().split('T')[0];
-        
-        const { data: records, error: fetchErr } = await supabase
-          .from('pengunjung')
-          .select('*')
-          .eq('tanggal', todayStr);
-          
-        let todayRecord = records && records[0];
-        
-        if (fetchErr) throw fetchErr;
-
+        // Satu tab browser dihitung satu kunjungan
         const sessionKey = 'salama_visit_registered';
-        const registered = typeof window !== 'undefined' ? sessionStorage.getItem(sessionKey) : 'true';
-
-        if (!todayRecord) {
-          const { data: newRecs, error: insErr } = await supabase
-            .from('pengunjung')
-            .insert([{ tanggal: todayStr, jumlah: registered ? 0 : 1 }])
-            .select();
-          todayRecord = newRecs && newRecs[0];
-          if (insErr) throw insErr;
-        } else if (!registered) {
-          const { data: updRecs, error: updErr } = await supabase
-            .from('pengunjung')
-            .update({ jumlah: todayRecord.jumlah + 1 })
-            .eq('id', todayRecord.id)
-            .select();
-          todayRecord = updRecs && updRecs[0];
-          if (updErr) throw updErr;
-        }
-
-        if (typeof window !== 'undefined' && !registered) {
+        if (typeof window !== 'undefined' && !sessionStorage.getItem(sessionKey)) {
           sessionStorage.setItem(sessionKey, 'true');
+          const { error } = await kirim('/api/kunjungan', 'POST', {});
+          if (error) sessionStorage.removeItem(sessionKey);
         }
 
-        const { data: allVisits, error: sumErr } = await supabase
-          .from('pengunjung')
-          .select('jumlah');
-        if (sumErr) throw sumErr;
-
-        const totalCount = allVisits.reduce((acc, curr) => acc + curr.jumlah, 0);
-        
-        const { data: fullHistory } = await supabase
+        const { data, error } = await supabase
           .from('pengunjung')
           .select('*')
           .order('tanggal', { ascending: true });
+        if (error) throw error;
 
-        return { today: todayRecord.jumlah, total: totalCount, history: fullHistory || [] };
+        const todayStr = new Date().toISOString().split('T')[0];
+        return {
+          today: data.find(r => r.tanggal === todayStr)?.jumlah || 0,
+          total: data.reduce((acc, curr) => acc + curr.jumlah, 0),
+          history: data
+        };
       } catch (err) {
         console.error("Supabase recordVisit error:", err);
       }

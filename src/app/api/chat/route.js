@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { seedWords } from '@/lib/seedData';
 import { db } from '@/lib/supabase';
+import { melebihiBatas } from '@/lib/server/batas';
 
 // Read GEMINI_API_KEY from environment variable (set in Vercel dashboard)
 const apiKey = process.env.GEMINI_API_KEY || '';
@@ -45,7 +46,15 @@ function generateOfflineResponse(userMessage, selectedLanguage, allWords = []) {
 }
 
 // ==================== MAIN API ROUTE ====================
+const tolak = (error, status) =>
+  new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } });
+
 export async function POST(req) {
+  // Tiap pesan memakai kuota Gemini, jadi jumlah dan panjangnya dibatasi
+  if (melebihiBatas(req, 'chat', 20, 60_000)) {
+    return tolak('Terlalu banyak pesan. Coba lagi sebentar lagi.', 429);
+  }
+
   // Parse request body ONCE at the top level so both try and catch can access it
   let messages, selectedLanguage, latestMessage;
   let allWords = [];
@@ -62,7 +71,14 @@ export async function POST(req) {
       });
     }
 
-    latestMessage = messages[messages.length - 1].content;
+    messages = messages.slice(-20);
+    if (messages.some(m => typeof m?.content !== 'string' || m.content.length > 8000)) {
+      return tolak('Format pesan tidak valid.', 400);
+    }
+
+    const pesanTerakhir = messages[messages.length - 1].content;
+    if (pesanTerakhir.length > 2000) return tolak('Pesan maksimal 2000 karakter.', 400);
+    latestMessage = pesanTerakhir;
 
     // Fetch live words from database/Supabase
     try {

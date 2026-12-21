@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
+import { buatSesi, hapusSesi, sesiSah } from '@/lib/server/sesi';
 
 // In-memory rate limiter (per-deployment instance)
 const loginAttempts = new Map();
@@ -49,15 +50,6 @@ function clearAttempts(key) {
   loginAttempts.delete(key);
 }
 
-// Generate a secure session token
-function generateSessionToken() {
-  return crypto.randomBytes(32).toString('hex');
-}
-
-// Store active sessions (in-memory, resets on redeploy — acceptable for this use case)
-const activeSessions = new Map();
-const SESSION_DURATION_MS = 2 * 60 * 60 * 1000; // 2 jam
-
 export async function POST(request) {
   try {
     const rateLimitKey = getRateLimitKey(request);
@@ -74,26 +66,17 @@ export async function POST(request) {
     }
 
     const body = await request.json();
-    const { password, action, token } = body;
+    const { password, action } = body;
 
     // === Verify Session Token ===
     if (action === 'verify') {
-      if (!token) {
-        return NextResponse.json({ success: false, message: 'Token tidak ditemukan.' }, { status: 401 });
-      }
-      const session = activeSessions.get(token);
-      if (session && Date.now() < session.expiresAt) {
-        return NextResponse.json({ success: true });
-      } else {
-        // Clean up expired token
-        if (session) activeSessions.delete(token);
-        return NextResponse.json({ success: false, message: 'Sesi telah berakhir. Silakan login kembali.' }, { status: 401 });
-      }
+      if (await sesiSah()) return NextResponse.json({ success: true });
+      return NextResponse.json({ success: false, message: 'Sesi telah berakhir. Silakan login kembali.' }, { status: 401 });
     }
 
     // === Logout ===
     if (action === 'logout') {
-      if (token) activeSessions.delete(token);
+      await hapusSesi();
       return NextResponse.json({ success: true });
     }
 
@@ -124,24 +107,11 @@ export async function POST(request) {
     if (isMatch) {
       clearAttempts(rateLimitKey);
       
-      // Generate session token
-      const sessionToken = generateSessionToken();
-      activeSessions.set(sessionToken, {
-        createdAt: Date.now(),
-        expiresAt: Date.now() + SESSION_DURATION_MS,
-        ip: rateLimitKey
-      });
-      
-      // Clean up old expired sessions periodically
-      for (const [tok, sess] of activeSessions.entries()) {
-        if (Date.now() > sess.expiresAt) {
-          activeSessions.delete(tok);
-        }
-      }
+      // Sesi disimpan di cookie bertanda tangan, bukan di memori server
+      await buatSesi();
 
       return NextResponse.json({ 
         success: true, 
-        token: sessionToken,
         message: 'Login berhasil!'
       });
     } else {
