@@ -3,9 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Filter, AlertTriangle, Send, CheckCircle, HelpCircle, ShieldAlert, Heart, MessageSquare, ThumbsUp, X } from 'lucide-react';
 import supabase, { db } from '@/lib/supabase';
+import GambarKata from '@/components/GambarKata';
+import { kunciGambar } from '@/lib/gambar';
 
 export default function Kamus() {
   const [words, setWords] = useState([]);
+  const [gambar, setGambar] = useState({}); // { kunci arti: nama file }
   const [searchQuery, setSearchQuery] = useState('');
   const [filterBahasa, setFilterBahasa] = useState('semua');
   const [filterKelas, setFilterKelas] = useState('semua');
@@ -94,7 +97,10 @@ export default function Kamus() {
     if (res.data) {
       setWords(res.data);
     }
-    await fetchCommentCounts();
+    await Promise.all([
+      fetchCommentCounts(),
+      db.getGambar().then(({ data }) => setGambar(data))
+    ]);
   };
 
   const handleLike = async (wordId) => {
@@ -506,8 +512,11 @@ export default function Kamus() {
                     )}
                   </div>
 
+                  <div className="flex gap-4 items-start">
+                  <GambarKata word={word} berkas={gambar[kunciGambar(word)]} />
+                  <div className="flex-1 min-w-0 space-y-4">
                   {/* Words */}
-                  <div className="flex items-baseline space-x-2">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
                     <h3 className="text-2xl font-bold text-white tracking-wide">{word.kata}</h3>
                     <span className="text-xs text-slate-500 italic font-medium">
                       ({getKelasName(word.kelas_kata)})
@@ -520,6 +529,8 @@ export default function Kamus() {
                     <p className="text-sm text-slate-200 leading-relaxed font-semibold bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl">
                       {word.arti}
                     </p>
+                  </div>
+                  </div>
                   </div>
 
                   {/* Example */}

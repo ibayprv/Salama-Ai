@@ -413,6 +413,23 @@ export const db = {
     return { ...result, data: result.data ? result.data.map(normalizeWord) : result.data };
   },
 
+  // Peta kunci gambar ke nama file. Hanya berisi gambar yang sudah disetujui admin.
+  async getGambar() {
+    if (!isSupabaseConfigured) return { data: {}, error: null };
+    const { data, error } = await supabase.from('gambar_arti').select('kunci, berkas').eq('status', 'tampil');
+    if (error) console.error('Supabase getGambar error:', error);
+    return { data: Object.fromEntries((data || []).map(g => [g.kunci, g.berkas])), error };
+  },
+
+  async getGambarAdmin() {
+    if (!isSupabaseConfigured) return { data: [], error: null };
+    return kirim('/api/admin/gambar', 'GET');
+  },
+
+  async aksiGambar(isi) {
+    return kirim('/api/admin/gambar', 'POST', isi);
+  },
+
   async insertWord(word) {
     if (isSupabaseConfigured) {
       const { data, error } = await kirim('/api/admin/kata', 'POST', word);
