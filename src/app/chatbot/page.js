@@ -85,7 +85,7 @@ export default function Chatbot() {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          messages: newMessages.map(m => ({ role: m.role, content: m.content })),
+          messages: newMessages.slice(-11).map(m => ({ role: m.role, content: m.content })),
           selectedLanguage: selectedLanguage
         })
       });
@@ -95,7 +95,7 @@ export default function Chatbot() {
       const assistantMessage = {
         id: Date.now() + 1,
         role: 'assistant',
-        content: data.text || 'Maaf, terjadi kendala saat memproses jawaban Anda.'
+        content: data.text || data.error || 'Maaf, terjadi kendala saat memproses jawaban Anda.'
       };
 
       saveHistory([...newMessages, assistantMessage]);
@@ -104,7 +104,7 @@ export default function Chatbot() {
       const errorMessage = {
         id: Date.now() + 1,
         role: 'assistant',
-        content: 'Terjadi kegagalan koneksi. Pastikan API Key di `.env.local` telah dimasukkan dengan benar.'
+        content: 'Terjadi kegagalan koneksi. Periksa internet Anda, lalu coba lagi.'
       };
       saveHistory([...newMessages, errorMessage]);
     } finally {
@@ -149,7 +149,7 @@ export default function Chatbot() {
               Asisten Virtual Salama<span className="text-gradient-gold font-black ml-1.5">AI</span>
             </h1>
             <p className="text-[10px] text-slate-400 font-semibold tracking-wider uppercase">
-              Ditenagai oleh Google Gemini 2.0 Flash
+              Ditenagai oleh Google Gemini
             </p>
           </div>
         </div>
