@@ -1,6 +1,14 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  images: {
+    // Hanya gambar kosakata dari Supabase milik Salama AI yang boleh diproses
+    remotePatterns: process.env.NEXT_PUBLIC_SUPABASE_URL
+      ? [new URL('/storage/v1/object/public/gambar-kata/**', process.env.NEXT_PUBLIC_SUPABASE_URL)]
+      : [],
+    // Nama file gambar selalu baru, jadi hasil perkecilan aman disimpan 31 hari
+    minimumCacheTTL: 2678400,
+  },
   async headers() {
     return [
       {

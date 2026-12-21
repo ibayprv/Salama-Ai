@@ -6,6 +6,7 @@ import {
   FileSpreadsheet, Download, Upload, Check, X, AlertCircle, RefreshCw, XCircle, AlertTriangle, Info
 } from 'lucide-react';
 import { db } from '@/lib/supabase';
+import PanelGambar from '@/components/PanelGambar';
 import { seedWords } from '@/lib/seedData';
 
 const parseCorrectionJSON = (usulanStr) => {
@@ -26,7 +27,7 @@ export default function Admin() {
   // Dictionary management states
   const [words, setWords] = useState([]);
   const [corrections, setCorrections] = useState([]);
-  const [activeTab, setActiveTab] = useState('kamus'); // 'kamus' | 'koreksi'
+  const [activeTab, setActiveTab] = useState('kamus'); // 'kamus' | 'koreksi' | 'gambar'
   const [loading, setLoading] = useState(false);
 
   // Form states (Create / Edit)
@@ -712,7 +713,7 @@ export default function Admin() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-white/5">
+        <div className="flex border-b border-white/5 overflow-x-auto">
           <button
             onClick={() => setActiveTab('kamus')}
             className={`px-6 py-3 font-bold text-sm tracking-wider uppercase border-b-2 transition-all ${activeTab === 'kamus'
@@ -736,7 +737,18 @@ export default function Admin() {
               </span>
             )}
           </button>
+          <button
+            onClick={() => setActiveTab('gambar')}
+            className={`px-6 py-3 font-bold text-sm tracking-wider uppercase border-b-2 transition-all ${activeTab === 'gambar'
+                ? 'border-gold-500 text-gold-400'
+                : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+          >
+            Gambar
+          </button>
         </div>
+
+        {activeTab === 'gambar' && <PanelGambar words={words} />}
 
         {/* Tab 1: Dictionary CRUD Dashboard */}
         {activeTab === 'kamus' && (
