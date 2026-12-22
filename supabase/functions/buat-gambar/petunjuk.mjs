@@ -44,7 +44,8 @@ export function kuotaHabis(status, pesan) {
   return status === 429 && /neuron|daily|allocation/i.test(pesan || '');
 }
 
-// Kuota Cloudflare diisi ulang pukul 00.00 UTC, yaitu 09.00 WIT. Diberi jeda 5 menit.
+// Menurut dokumentasi, kuota diisi ulang pukul 00.00 UTC (09.00 WIT), tetapi kenyataannya bisa terlambat.
+// Karena itu antrean mencoba lagi setiap jam. Panggilan yang ditolak tidak memakai kuota.
 export function jedaKuota(sekarang) {
-  return new Date(Date.UTC(sekarang.getUTCFullYear(), sekarang.getUTCMonth(), sekarang.getUTCDate() + 1, 0, 5)).toISOString();
+  return new Date(sekarang.getTime() + 60 * 60_000).toISOString();
 }

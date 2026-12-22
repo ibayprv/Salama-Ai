@@ -64,10 +64,10 @@ async function kerjakan(baris: Baris) {
     const err = e as Error;
     console.error('buat-gambar', baris.kunci, err.message);
     if (e instanceof GagalAI && e.kuota) {
-      // Kuota gratis habis: tidak dihitung gagal, lanjut besok setelah kuota diisi ulang.
+      // Kuota gratis habis: tidak dihitung gagal, dicoba lagi satu jam kemudian.
       await ubah(baris, {
         status: 'antre', percobaan: baris.percobaan - 1, coba_lagi_pada: jedaKuota(new Date()),
-        pesan: 'Kuota gratis Cloudflare hari ini habis. Lanjut otomatis besok.',
+        pesan: 'Kuota gratis Cloudflare sedang habis. Dicoba lagi otomatis setiap jam.',
       });
       return 'kuota';
     }
